@@ -1,0 +1,312 @@
+---
+title: "H1 Wage Anlysis"
+author: "Barney"
+date: "`r format(Sys.time(), '%B %d, %Y')`"
+output:
+  html_document: default
+  pdf_document: default
+---
+
+```{r}
+#All Packages Loads Here
+library(tidyverse)
+library(gridExtra)
+library(maps)
+library(usmap)
+library(RColorBrewer)
+```
+
+```{r}
+# Import Data Below
+
+All_VISA = data.frame()
+for (year in 2017:2022){
+  All_VISA = bind_rows(All_VISA,mutate(read_csv(paste("LCA_FY_",year,".csv",sep='')),year=year))
+}
+```
+
+```{r}
+#Tidy Data
+# Identify missing data
+Tidy_data <- All_VISA %>%
+  mutate(Full_Time_Position = ifelse(Full_Time_Position == "Y", 1, 0),
+         Full_Time_Position = factor(Full_Time_Position, levels = c(0, 1), labels = c("No", "Yes")),
+         combined_wage = ifelse(is.na(Wage_Rate_Of_Pay), Prevailing_Wage, Wage_Rate_Of_Pay)) %>%
+  select(-Wage_Rate_Of_Pay, -Prevailing_Wage) %>%
+ mutate(
+    hourly_wage = case_when(
+      Unit_Of_Pay == "Year" ~ combined_wage / 2080,
+      Unit_Of_Pay == "Month" ~ (combined_wage * 12) / 2080,
+      Unit_Of_Pay == "Bi-Weekly" ~ (combined_wage * 26) / 2080,
+      Unit_Of_Pay == "Week" ~ (combined_wage * 52) / 2080,
+      Unit_Of_Pay == "Hour" ~ combined_wage,
+      TRUE ~ NA_real_)) %>%
+    mutate(Case_Status = as.factor(Case_Status),
+    Quarter = as.factor(Quarter))%>%
+  filter(Visa_Class == "H-1B") %>%
+  filter(Case_Status == 'Certified'|Case_Status=='CERTIFIED')
+
+
+SOC_Titles=read.csv("SOC_Title.csv")
+# remove non-utf8 characters
+SOC_Titles$Industry = lapply(SOC_Titles$Industry, partial(iconv, from="UTF-8",to="UTF-8", sub=''))
+
+Tidy_data <- inner_join(Tidy_data, SOC_Titles, by = "SOC_Title")
+
+
+
+Tidy_data <- Tidy_data %>%
+  mutate(is_duplicate = (hourly_wage == lag(hourly_wage)) &
+                         (SOC_Title == lag(SOC_Title)) &
+                         (Job_Title == lag(Job_Title))&(Employer_Name == lag(Employer_Name)))%>%
+  filter(is.na(is_duplicate) | !is_duplicate) %>%
+  select(-is_duplicate)
+
+Tidy_data <- Tidy_data %>%
+filter(!is.na(hourly_wage) & is.finite(hourly_wage))
+
+Tidy_data$state = sapply(strsplit(Tidy_data$Worksite, ", ", fixed=TRUE), tail, 1)
+
+tax_burden = read.csv('Tax-burden 2022, tax foundation.csv')
+tax_burden$Effective.Tax.Rate = as.numeric(gsub("%","",tax_burden$Effective.Tax.Rate))/100
+price_parities = read.csv('Regional Price Parities, 2021, bea.csv')
+Tidy_data = inner_join(Tidy_data,tax_burden, by='state')
+Tidy_data = inner_join(Tidy_data,price_parities, by='state')
+Tidy_data$adjusted_hourly_wage = Tidy_data$hourly_wage * (1-Tidy_data$Effective.Tax.Rate) / (Tidy_data$price_parities/100)
+
+remove(All_VISA)
+```
+
+```{r}
+
+
+state_wage_data <- Tidy_data %>%
+  filter(Case_Status == 'Certified') %>%
+  group_by(state) %>%
+  summarise(
+    Avg_Hourly_Wage = mean(hourly_wage, na.rm = TRUE),
+    adjusted_hourly_wage = mean(adjusted_hourly_wage, na.rm=TRUE),
+    Num_Employees = n()
+  ) %>%
+  ungroup() %>% drop_na()
+
+
+
+state_wage_data$Num_Employees = log10(state_wage_data$Num_Employees)
+
+plot_usmap(data = state_wage_data, values = "Num_Employees")+
+  labs(fill = 'Total number of H-1B worker (2017-2022)') + 
+  scale_fill_gradient(
+    low = 'lightblue', high='darkblue',
+    na.value="grey90", 
+    breaks = c(1,2,3,4,5,6),
+    labels = c("1","100","1000","10,000","100,000","1,000,000"),
+    limits = c(2,6),
+    guide = guide_colourbar(barwidth = 25, barheight = 1, title.position = "top")) + 
+  theme(legend.position = "bottom",
+        legend.title=element_text(size=12), 
+        legend.text=element_text(size=10))
+
+plot_usmap(data = state_wage_data, values = "Avg_Hourly_Wage")+
+  labs(fill = 'Average H-1B worker hourly wage (2017-2022)') + 
+  scale_fill_gradientn(
+    colours=rev(heat.colors(20)),
+    na.value="grey90", 
+    breaks = c(30,35,40,45,50,55,60),
+    labels = c("$30","$35","$40","$45","$50","$55","$60"),
+    limits = c(30,60),
+    guide = guide_colourbar(barwidth = 25, barheight = 1, title.position = "top")) + 
+  theme(legend.position = "bottom",
+        legend.title=element_text(size=12), 
+        legend.text=element_text(size=10))
+
+plot_usmap(data = state_wage_data, values = "adjusted_hourly_wage")+
+  labs(fill = 'Adjusted average H-1B worker hourly wage (2017-2022)') + 
+  scale_fill_gradientn(
+    colours=brewer.pal(n = 8, name = "YlOrBr"),
+    na.value="grey90", 
+    breaks = c(25,30,35,40,45),
+    labels = c("$25","$30","$35","$40","$45"),
+    limits = c(25,45),
+    guide = guide_colourbar(barwidth = 25, barheight = 1, title.position = "top")) + 
+  theme(legend.position = "bottom",
+        legend.title=element_text(size=12), 
+        legend.text=element_text(size=10))
+
+```
+
+```{r}
+# data from redfin. North Dakota and Wyoming data from bankrate.com
+median_house_price = read.csv('median_house_price_redfin_2023_sep.csv')
+median_house_price$median_house_price = as.numeric(gsub(',','',gsub('\\$','',median_house_price$median_house_price)))
+state_wage_data = inner_join(state_wage_data,median_house_price, by='state')
+
+state_abb = read.csv('state_abbreviation.csv')
+state_wage_data = inner_join(state_wage_data,state_abb, by='state')
+
+library(ggrepel)
+ggplot(state_wage_data) + geom_point(aes(x=adjusted_hourly_wage, y=median_house_price)) +
+  geom_label_repel(aes(x=adjusted_hourly_wage, y=median_house_price,label=state_abbr),size=2) +
+  theme_bw() +
+  scale_x_continuous(labels = scales::dollar_format(prefix="$"),limits=c(25,45)) + 
+  scale_y_continuous(labels = scales::dollar_format(prefix="$"),limits=c(200000,800000))
+```
+
+```{r}
+industry_wage = Tidy_data %>%
+  filter(Case_Status == 'Certified') %>%
+  group_by(Industry) %>%
+  summarise(
+    Avg_Hourly_Wage = mean(hourly_wage, na.rm = TRUE),
+    adjusted_hourly_wage = mean(adjusted_hourly_wage, na.rm=TRUE),
+    Num_Employees = n()
+  ) %>%
+  ungroup() %>% drop_na() %>%
+  arrange(adjusted_hourly_wage)
+industry_wage$Industry = gsub(' Occupations', '', industry_wage$Industry)
+industry_wage$Industry = factor(industry_wage$Industry, levels = industry_wage$Industry)
+
+ggplot(industry_wage) + 
+  geom_col(aes(x=adjusted_hourly_wage, y=Industry),fill="#076fa2", width=0.6)+ 
+  scale_x_continuous(
+    limits = c(0, 55.5),
+    breaks = seq(0, 55, by = 5), 
+    expand = c(0, 0),
+    position = "top" ,
+    labels = scales::dollar_format(prefix="$")
+  ) +
+  scale_y_discrete(expand = expansion(add = c(0, 0.5))) +
+  theme(
+    panel.background = element_rect(fill = "white"),
+    panel.grid.major.x = element_line(color = "#A8BAC4", linewidth = 0.3),
+    axis.ticks.length = unit(0, "mm"),
+    axis.title = element_blank(),
+    axis.line.y.left = element_line(color = "black"),
+    axis.text.x = element_text(size = 9)
+  )+ ggtitle("Adjusted hourly wage by industry")
+
+```
+
+
+
+
+
+```{r}
+
+# Look at healthcare, legal, sales, engineering, computer
+i = 1
+for (ind in c("Healthcare Practitioners and Technical Occupations",
+              "Legal Occupations",
+              "Sales and Related Occupations",
+              "Architecture and Engineering Occupations",
+              "Computer and Mathematical Occupations "
+)){
+  data_ind = state_wage_data <- Tidy_data %>%
+  filter(Industry==ind) %>%
+  filter(Case_Status == 'Certified') %>%
+  group_by(state) %>%
+  summarise(
+    Avg_Hourly_Wage = mean(hourly_wage, na.rm = TRUE),
+    adjusted_hourly_wage = mean(adjusted_hourly_wage, na.rm=TRUE),
+    Num_Employees = n()
+  ) %>%
+  ungroup() %>% drop_na() %>% arrange(Num_Employees) %>%
+  mutate(rnk_employee = dense_rank(desc(Num_Employees))) %>%
+  mutate(state = ifelse(rnk_employee<=5,state,"Other States")) 
+
+
+  data_ind$state = factor(data_ind$state, levels = unique(data_ind$state))
+  data_ind = arrange(data_ind, desc(Num_Employees))
+
+  data_ind$percent = round(data_ind$Num_Employees/sum(data_ind$Num_Employees),2)*100
+
+
+  
+  assign(paste("p",i,sep=''), ggplot(data_ind) + geom_col(aes(x="",y=Num_Employees,fill=state),color='black') + 
+    coord_polar(theta="y") + scale_fill_brewer() + theme_void() + 
+    ggtitle(ind) +
+    guides(fill = guide_legend(reverse = TRUE)) +
+    geom_text(
+      data = subset(data_ind, state!="Other States"),
+      aes(x="",y=Num_Employees,
+          label = paste0(Num_Employees, '\n', sprintf("%.1f", percent), "%")), 
+      position = position_stack(vjust = 0.5),size=3
+      ) + theme(plot.title = element_text(size = 8),
+                legend.text = element_text(size = 8),
+                legend.key.size=unit(0.02,"npc")))
+  i = i+1
+}
+
+
+grid.arrange(p1,p2,p3,p4,p5,ncol=2,nrow=3,heights=c(2,2,2))
+```
+
+```{r}
+calculate_slope <- function(group_data) {
+  lm_model <- lm(lg_wage ~ year, data = group_data)
+  return(lm_model$coefficients[2])
+}
+
+Tidy_data$lg_wage = log(Tidy_data$adjusted_hourly_wage)
+
+slopes = data.frame(matrix(ncol=2,nrow=0))
+colnames(slopes) = c("Industry","slope")
+for (ind in unique(Tidy_data$Industry)){
+  slopes[nrow(slopes)+1,] = c(ind, exp(calculate_slope(subset(Tidy_data, Industry==ind)))-1)
+}
+
+
+slopes = slopes %>% mutate(slope=as.numeric(slope)) %>% arrange(slope) %>% drop_na()
+slopes$Industry = gsub(' Occupations', '', slopes$Industry)
+slopes$Industry = factor(slopes$Industry, levels = slopes$Industry)
+
+breaks = seq(-0.05, 0.10, by = 0.05)
+
+ggplot(slopes) + 
+  geom_col(aes(x=slope, y=Industry),fill="#076fa2", width=0.6)+
+  scale_x_continuous(
+    limits = c(-0.05,0.11),
+    breaks = breaks, 
+    expand = c(0, 0),
+    position = "top",
+    labels = paste0(sprintf("%.1f", breaks*100), "%")
+  ) +
+  scale_y_discrete(expand = expansion(add = c(0, 0.5))) +
+  theme(
+    panel.background = element_rect(fill = "white"),
+    panel.grid.major.x = element_line(color = "#A8BAC4", linewidth = 0.3),
+    axis.ticks.length = unit(0, "mm"),
+    axis.title = element_blank(),
+    axis.line.y.left = element_line(color = "black"),
+    axis.text.x = element_text(size = 9)
+  )+ ggtitle("Annualized adjusted wage change percentage")
+
+
+
+```
+
+
+```{r}
+slopes = data.frame(matrix(ncol=2,nrow=0))
+colnames(slopes) = c("state","slope")
+for (st in unique(Tidy_data$state)){
+  slopes[nrow(slopes)+1,] = c(st, exp(calculate_slope(subset(Tidy_data, state==st)))-1)
+}
+slopes = slopes %>% mutate(slope=as.numeric(slope)) %>% arrange(slope) %>% drop_na()
+
+
+breaks = seq(0,0.07,0.01)
+plot_usmap(data = slopes, values = "slope")+
+  labs(fill = 'Annualized adjusted wage change percentage') + 
+  scale_fill_gradientn(
+    colours=brewer.pal(n = 8, name = "YlOrRd"),
+    na.value="grey90", 
+    breaks =breaks,
+    labels = paste0(sprintf("%.1f", breaks*100), "%"),
+    limits = c(0,0.07),
+    guide = guide_colourbar(barwidth = 25, barheight = 1, title.position = "top")) + 
+  theme(legend.position = "bottom",
+        legend.title=element_text(size=12), 
+        legend.text=element_text(size=10))
+
+```
