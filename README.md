@@ -69,7 +69,3 @@ Open `h1b_wages.ipynb` and select the R kernel. The six LCA files run to several
 - One year of tax rates (2022) and one year of price parities (2021) are applied to all six fiscal years.
 - Growth rates are pooled within a group and do not hold the mix of jobs constant, so a state whose H-1B workforce shifted toward software will show growth that is partly composition.
 - Housing cost is a single September 2023 snapshot.
-
-## Credits
-
-STOR 320 Group 6. Add member names here.
